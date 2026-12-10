@@ -434,7 +434,7 @@ async function item(key, seasonKey) {
         ${dl ? `<a class="btn" href="${esc(dl.url)}" target="_blank" rel="noopener" data-act="downloading">${ICON.down}Download${dl.size ? ' · ' + dl.size : ''}</a>` : ''}
         ${it.type === 'episode' ? `<button class="btn" data-open="${esc(it.grandparentRatingKey)}">Go to show</button>` : ''}
       </div>
-      ${dl ? `<div class="note left">Saves the original ${esc(dl.kind || 'file')} to the Files app. VLC plays anything the phone's own player won't.</div>` : ''}
+      ${dl ? `<div class="note left">Saves the original ${esc(dl.kind || 'file')} to the Files app. VLC plays anything the phone's own player won't. <button class="link" data-act="sharelink">Not downloading? Share the link instead</button></div>` : ''}
       <p class="summary" data-act="summary">${esc(it.summary || '')}</p>
     </div></section>`;
 
@@ -628,7 +628,16 @@ document.addEventListener('click', (e) => {
   else if (act === 'signout') signOut();
   else if (act === 'signin') signIn();
   else if (act === 'summary') t.classList.toggle('open');
-  else if (act === 'downloading') toast('Download started. Look in the Files app, under Downloads.');
+  else if (act === 'downloading') {
+    // a home-screen app's own browser sheet can't save files, so hand the link to Safari proper
+    if (isApple && navigator.standalone) { e.preventDefault(); location.href = 'x-safari-' + t.href; toast('Opening Safari to download. Tap Download when it asks.'); }
+    else toast('Download started. Look in the Files app, under Downloads.');
+  }
+  else if (act === 'sharelink') {
+    const a = document.querySelector('.actions a[data-act=downloading]');
+    if (a && navigator.share) navigator.share({ url: a.href }).catch(() => {});
+    else if (a && navigator.clipboard) navigator.clipboard.writeText(a.href).then(() => toast('Link copied.'));
+  }
   else if (act === 'closeplayer') { closePlayer(); route(); }
 });
 
