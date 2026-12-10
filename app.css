@@ -48,6 +48,7 @@ img { display: block; }
 .btn.primary { background: #fff; color: #0d0d10; }
 .btn:active { transform: scale(.98); opacity: .9; }
 .btn svg { width: 16px; height: 16px; fill: currentColor; }
+a.btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .btn.wide { width: 100%; }
 
 /* hero */
@@ -88,7 +89,11 @@ img { display: block; }
 .tab { flex: 0 0 auto; height: 38px; padding: 0 14px; border-radius: var(--r); color: var(--dim); font-weight: 600; }
 .tab.on { background: var(--surface-hi); color: var(--text); }
 .eps { padding: 6px var(--pad) 0; }
-.ep { display: flex; gap: 12px; width: 100%; text-align: left; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
+.ep { display: flex; align-items: center; gap: 6px; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
+.epplay { display: flex; gap: 12px; flex: 1; min-width: 0; text-align: left; }
+.ep .iconbtn { flex: 0 0 auto; background: none; color: var(--dim); }
+a.btn, a.iconbtn { text-decoration: none; color: inherit; }
+.note.left { text-align: left; margin-top: 12px; }
 .ep .pic { position: relative; flex: 0 0 38%; max-width: 220px; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--surface); }
 .ep .pic img { width: 100%; height: 100%; object-fit: cover; }
 .ep .txt { flex: 1; min-width: 0; }

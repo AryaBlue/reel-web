@@ -65,6 +65,7 @@ function toast(msg) {
 const ICON = {
   back: '<svg viewBox="0 0 24 24"><path d="M19 12H6M11 6l-6 6 6 6"/></svg>',
   play: '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>',
   home: '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
   libs: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>',
@@ -147,6 +148,19 @@ function runtime(ms) {
   const m = Math.round((Number(ms) || 0) / 60000);
   if (!m) return '';
   return m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm';
+}
+
+function fileSize(bytes) {
+  const b = Number(bytes) || 0;
+  if (!b) return '';
+  return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1048576)) + ' MB';
+}
+
+// The original file, sent by the server as a download.
+function download(it) {
+  const part = (((it.Media || [])[0] || {}).Part || [])[0];
+  if (!part || !part.key) return null;
+  return { url: server.uri + part.key + '?' + query({ download: 1, 'X-Plex-Token': server.token }), size: fileSize(part.size), kind: (part.container || '').toUpperCase() };
 }
 
 const clock = (s) => {
@@ -407,6 +421,7 @@ async function item(key, seasonKey) {
   const playable = it.type === 'movie' || it.type === 'episode';
   const p = progress(it);
   const art = image(it.art || it.grandparentArt || it.thumb, 1280, 720);
+  const dl = playable && download(it);
   const bits = [it.year, it.contentRating, runtime(it.duration), it.audienceRating ? Number(it.audienceRating).toFixed(1) + '/10' : null].filter(Boolean);
   let html = `<header class="bar"><button class="iconbtn" data-act="back" aria-label="Back">${ICON.back}</button></header>
     <section class="hero"><div class="art" style="background-image:url('${esc(art)}')"></div><div class="info">
@@ -416,8 +431,10 @@ async function item(key, seasonKey) {
       <div class="actions">
         ${playable ? `<button class="btn primary" data-play="${esc(it.ratingKey)}">${ICON.play}${p > 0.01 ? 'Resume from ' + clock(it.viewOffset / 1000) : 'Play'}</button>` : ''}
         ${playable && p > 0.01 ? `<button class="btn" data-play="${esc(it.ratingKey)}" data-from="0">From the start</button>` : ''}
+        ${dl ? `<a class="btn" href="${esc(dl.url)}" target="_blank" rel="noopener" data-act="downloading">${ICON.down}Download${dl.size ? ' · ' + dl.size : ''}</a>` : ''}
         ${it.type === 'episode' ? `<button class="btn" data-open="${esc(it.grandparentRatingKey)}">Go to show</button>` : ''}
       </div>
+      ${dl ? `<div class="note left">Saves the original ${esc(dl.kind || 'file')} to the Files app. VLC plays anything the phone's own player won't.</div>` : ''}
       <p class="summary" data-act="summary">${esc(it.summary || '')}</p>
     </div></section>`;
 
@@ -449,10 +466,11 @@ async function episodes(seasonKey) {
   box.innerHTML = eps.map((e) => {
     const p = progress(e);
     const seen = (Number(e.viewCount) || 0) > 0 && p === 0;
-    return `<button class="ep" data-play="${esc(e.ratingKey)}">
+    const dl = download(e);
+    return `<div class="ep"><button class="epplay" data-play="${esc(e.ratingKey)}">
       <div class="pic"><img loading="lazy" alt="" src="${esc(image(e.thumb || e.art, 480, 270))}">${p > 0.01 ? `<div class="prog"><i style="width:${(p * 100).toFixed(1)}%"></i></div>` : ''}</div>
       <div class="txt"><b>${esc(e.index + '. ' + (e.title || ''))}</b><small>${esc(runtime(e.duration))}${seen ? ' <span class="tick">· Watched</span>' : ''}</small><p>${esc(e.summary || '')}</p></div>
-    </button>`;
+    </button>${dl ? `<a class="iconbtn" href="${esc(dl.url)}" target="_blank" rel="noopener" data-act="downloading" aria-label="Download${dl.size ? ' ' + dl.size : ''}">${ICON.down}</a>` : ''}</div>`;
   }).join('') || '<p class="meta">No episodes here yet.</p>';
 }
 
@@ -610,6 +628,7 @@ document.addEventListener('click', (e) => {
   else if (act === 'signout') signOut();
   else if (act === 'signin') signIn();
   else if (act === 'summary') t.classList.toggle('open');
+  else if (act === 'downloading') toast('Download started. Look in the Files app, under Downloads.');
   else if (act === 'closeplayer') { closePlayer(); route(); }
 });
 
