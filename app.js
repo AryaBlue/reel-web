@@ -65,7 +65,22 @@ function toast(msg) {
 const ICON = {
   back: '<svg viewBox="0 0 24 24"><path d="M19 12H6M11 6l-6 6 6 6"/></svg>',
   play: '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>',
+  home: '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+  libs: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>',
 };
+
+const $nav = document.createElement('nav');
+$nav.id = 'nav';
+$nav.hidden = true;
+document.body.appendChild($nav);
+
+function nav(active) {
+  $nav.hidden = false;
+  if (!active) return;
+  $nav.innerHTML = [['home', '#/', 'Home'], ['search', '#/search', 'Search'], ['libs', '#/libs', 'Libraries']]
+    .map(([id, go, label]) => `<button class="${id === active ? 'on' : ''}" data-go="${go}">${ICON[id]}<span>${label}</span></button>`).join('');
+}
 
 /* ------------------------------------------------------------------ plex.tv */
 
@@ -175,9 +190,12 @@ function header() {
     <button class="avatar" data-act="menu" ${face} aria-label="Account">${user.thumb ? '' : esc((user.title || '?')[0].toUpperCase())}</button></header>`;
 }
 
+const titleBar = (title) => `<header class="bar solid"><div class="logo">${esc(title)}</div></header>`;
+
 const loading = () => { $app.innerHTML = '<div class="centre"><div class="spin"></div></div>'; };
 
 function problem(title, detail, retry) {
+  if (!server) $nav.hidden = true;
   $app.innerHTML = `<div class="centre"><div class="panel"><div class="logo">${APP.name}</div>
     <p class="err">${esc(title)}</p><p>${esc(detail || '')}</p>
     <button class="btn primary wide" data-act="${retry || 'reload'}">Try again</button>
@@ -190,6 +208,7 @@ let pinPoll;
 
 async function signIn() {
   clearInterval(pinPoll);
+  $nav.hidden = true;
   $app.innerHTML = `<div class="centre"><div class="panel"><div class="logo">${APP.name}</div><p>Your media, your way</p><div class="spin"></div></div></div>`;
   let pin;
   try { pin = await plexTv('/api/v2/pins', {}, { method: 'POST' }); } catch (e) {
@@ -227,7 +246,10 @@ function signOut() {
 
 /* ------------------------------------------------------------------ home */
 
+let homeCache = null;
+
 async function home() {
+  if (homeCache && Date.now() - homeCache.at < 120000) { $app.innerHTML = homeCache.html; return; }
   loading();
   let cont = [], hubs = [];
   try {
@@ -256,8 +278,120 @@ async function home() {
   }
   html += row('Continue Watching', cont, true);
   for (const hub of hubs) html += row(hub.title, hub.Metadata, isWide(hub.Metadata[0], hub));
-  $app.innerHTML = `<main class="page">${html}</main>`;
+  homeCache = { html: `<main class="page">${html}</main>`, at: Date.now() };
+  if (viewKey() === '#/') $app.innerHTML = homeCache.html;
 }
+
+/* ------------------------------------------------------------------ search */
+
+const found = { q: '', hubs: null, seq: 0, timer: 0 };
+
+function drawFound() {
+  const box = document.getElementById('results');
+  if (!box) return;
+  if (!found.q) { box.innerHTML = '<p class="hint">Search every library on the server.</p>'; return; }
+  if (!found.hubs) { box.innerHTML = '<div class="spin"></div>'; return; }
+  box.innerHTML = found.hubs.map((h) => row(h.title, h.Metadata, h.type === 'episode')).join('')
+    || `<p class="hint">Nothing found for “${esc(found.q)}”.</p>`;
+}
+
+async function runSearch(q) {
+  q = q.trim();
+  if (q === found.q && found.hubs) return;
+  found.q = q; found.hubs = null;
+  const seq = ++found.seq;
+  drawFound();
+  if (!q) return;
+  let hubs = [];
+  try {
+    const mc = await api('/hubs/search', { query: q, limit: 30 });
+    hubs = (mc.Hub || []).filter((h) => ['movie', 'show', 'episode'].includes(h.type) && (h.Metadata || []).length);
+  } catch (e) {
+    if (seq === found.seq) { const box = document.getElementById('results'); if (box) box.innerHTML = `<p class="hint err">Search failed: ${esc(e.message || e)}</p>`; found.q = ''; }
+    return;
+  }
+  if (seq !== found.seq) return;
+  found.hubs = hubs;
+  drawFound();
+}
+
+function search() {
+  $app.innerHTML = `<main class="page">${titleBar('Search')}
+    <div class="field"><input id="q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Films, shows, episodes" value="${esc(found.q)}"></div>
+    <div id="results"></div></main>`;
+  const input = document.getElementById('q');
+  input.addEventListener('input', () => { clearTimeout(found.timer); found.timer = setTimeout(() => runSearch(input.value), 350); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(found.timer); runSearch(input.value); input.blur(); } });
+  drawFound();
+  if (!found.q) input.focus();
+}
+
+/* ------------------------------------------------------------------ libraries */
+
+const SORTS = [['titleSort', 'A to Z'], ['addedAt:desc', 'Recently added'], ['originallyAvailableAt:desc', 'Newest release'], ['audienceRating:desc', 'Top rated']];
+const lib = { sections: null, key: null, items: [], total: 0, done: false, busy: false, run: 0, watcher: null };
+
+const libSection = () => lib.sections.find((s) => s.key === lib.key);
+
+function libReset() { lib.items = []; lib.total = 0; lib.done = false; lib.busy = false; lib.run++; }
+
+async function more() {
+  if (lib.busy || lib.done) return;
+  lib.busy = true;
+  const run = lib.run, sec = libSection();
+  const p = { type: sec.type === 'show' ? 2 : 1, sort: store.get('libSort', 'titleSort'), 'X-Plex-Container-Start': lib.items.length, 'X-Plex-Container-Size': 60 };
+  if (store.get('libUnwatched')) p[sec.type === 'show' ? 'unwatchedLeaves' : 'unwatched'] = 1;
+  let mc;
+  try { mc = await api('/library/sections/' + sec.key + '/all', p); } catch (e) {
+    if (run === lib.run) { lib.busy = false; const t = document.getElementById('tail'); if (t) t.innerHTML = `<p class="hint err">Couldn't load more: ${esc(e.message || e)}</p><button class="btn" data-act="more">Try again</button>`; }
+    return;
+  }
+  if (run !== lib.run) return;
+  lib.busy = false;
+  const got = mc.Metadata || [];
+  lib.items.push(...got);
+  lib.total = Number(mc.totalSize) || lib.items.length;
+  lib.done = !got.length || lib.items.length >= lib.total;
+  const grid = document.getElementById('grid');
+  if (!grid || viewKey().indexOf('#/lib') !== 0) return;
+  grid.insertAdjacentHTML('beforeend', got.map((it) => card(it, false)).join(''));
+  libTail();
+}
+
+function libTail() {
+  const count = document.getElementById('count'), tail = document.getElementById('tail');
+  if (!tail) return;
+  if (count) count.textContent = lib.total ? lib.total + (lib.total === 1 ? ' title' : ' titles') : '';
+  if (lib.done) { tail.innerHTML = lib.items.length ? '' : '<p class="hint">Nothing here.</p>'; return; }
+  tail.innerHTML = '<div class="spin"></div>';
+  if (tail.getBoundingClientRect().top < window.innerHeight + 600) more();
+}
+
+async function library(key) {
+  if (!lib.sections) {
+    loading();
+    try { lib.sections = ((await api('/library/sections')).Directory || []).filter((d) => d.type === 'movie' || d.type === 'show'); } catch (e) {
+      return problem("Couldn't load the libraries", String(e.message || e));
+    }
+    if (viewKey().indexOf('#/lib') !== 0) return;
+  }
+  if (!lib.sections.length) { $app.innerHTML = `<main class="page">${titleBar('Libraries')}<p class="hint">This server has no film or TV libraries.</p></main>`; return; }
+  const want = lib.sections.find((s) => s.key === key) || lib.sections.find((s) => s.key === store.get('libKey')) || lib.sections[0];
+  store.set('libKey', want.key);
+  if (lib.key !== want.key) { lib.key = want.key; libReset(); }
+  const sort = store.get('libSort', 'titleSort');
+  $app.innerHTML = `<main class="page">${titleBar('Libraries')}
+    <div class="tabs flush">${lib.sections.map((s) => `<button class="tab${s === want ? ' on' : ''}" data-lib="${esc(s.key)}">${esc(s.title)}</button>`).join('')}</div>
+    <div class="tools"><select id="sort" aria-label="Sort">${SORTS.map(([v, l]) => `<option value="${v}"${v === sort ? ' selected' : ''}>${l}</option>`).join('')}</select>
+      <button class="tab${store.get('libUnwatched') ? ' on' : ''}" data-act="unwatched">Unwatched</button><span class="grow"></span><span class="meta" id="count"></span></div>
+    <div class="grid" id="grid">${lib.items.map((it) => card(it, false)).join('')}</div><div id="tail"></div></main>`;
+  if (lib.watcher) lib.watcher.disconnect();
+  lib.watcher = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) more(); }, { rootMargin: '600px' });
+  lib.watcher.observe(document.getElementById('tail'));
+  libTail();
+}
+
+function libRedraw() { libReset(); library(lib.key); window.scrollTo(0, 0); }
 
 /* ------------------------------------------------------------------ title page */
 
@@ -284,7 +418,7 @@ async function item(key, seasonKey) {
         ${playable && p > 0.01 ? `<button class="btn" data-play="${esc(it.ratingKey)}" data-from="0">From the start</button>` : ''}
         ${it.type === 'episode' ? `<button class="btn" data-open="${esc(it.grandparentRatingKey)}">Go to show</button>` : ''}
       </div>
-      <p class="summary" data-act="more">${esc(it.summary || '')}</p>
+      <p class="summary" data-act="summary">${esc(it.summary || '')}</p>
     </div></section>`;
 
   if (it.type === 'show') {
@@ -418,8 +552,8 @@ function closePlayer() {
   p.video.removeAttribute('src');
   p.video.load();
   p.el.remove();
-  fetch(server.uri + '/video/:/transcode/universal/stop?' + query({ ...ident(server.token), session: p.session }), { keepalive: true }).catch(() => {});
   playing = null;
+  homeCache = null;
 }
 
 /* ------------------------------------------------------------------ menu, routing */
@@ -435,30 +569,59 @@ function menu() {
   document.body.appendChild(el);
 }
 
+const viewKey = (hash) => { const h = hash == null ? location.hash : hash; return h && h !== '#' ? h : '#/'; };
+const scrolls = {};
+
 function route() {
   if (!server) return;
-  const m = location.hash.match(/^#\/item\/([^/]+)/);
-  window.scrollTo(0, 0);
-  if (m) item(decodeURIComponent(m[1])); else home();
+  const h = viewKey();
+  let m;
+  if ((m = h.match(/^#\/item\/([^/]+)/))) { nav(); item(decodeURIComponent(m[1])); }
+  else if (h.indexOf('#/search') === 0) { nav('search'); search(); }
+  else if (h.indexOf('#/lib') === 0) { nav('libs'); m = h.match(/^#\/lib\/([^/]+)/); library(m && decodeURIComponent(m[1])); }
+  else { nav('home'); home(); }
+  window.scrollTo(0, scrolls[h] || 0);
 }
 
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-play],[data-open],[data-season],[data-act]');
+  const t = e.target.closest('[data-play],[data-open],[data-season],[data-act],[data-go],[data-lib]');
   if (!t) return;
+  if (t.dataset.go) {
+    if (viewKey() === t.dataset.go) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    scrolls[t.dataset.go] = 0;
+    location.hash = t.dataset.go;
+    return;
+  }
+  if (t.dataset.lib) {
+    history.replaceState(null, '', '#/lib/' + encodeURIComponent(t.dataset.lib));
+    library(t.dataset.lib);
+    window.scrollTo(0, 0);
+    return;
+  }
   if (t.dataset.play) return play(t.dataset.play, t.dataset.from);
   if (t.dataset.open) { location.hash = '#/item/' + encodeURIComponent(t.dataset.open); return; }
   if (t.dataset.season) return episodes(t.dataset.season);
   const act = t.dataset.act;
   if (act === 'back') { if (history.length > 1) history.back(); else location.hash = ''; }
   else if (act === 'menu') menu();
-  else if (act === 'refresh' || act === 'reload') start();
+  else if (act === 'refresh' || act === 'reload') { homeCache = null; lib.sections = null; lib.key = null; start(); }
+  else if (act === 'unwatched') { store.set('libUnwatched', !store.get('libUnwatched')); libRedraw(); }
+  else if (act === 'more') more();
   else if (act === 'signout') signOut();
   else if (act === 'signin') signIn();
-  else if (act === 'more') t.classList.toggle('open');
+  else if (act === 'summary') t.classList.toggle('open');
   else if (act === 'closeplayer') { closePlayer(); route(); }
 });
 
-window.addEventListener('hashchange', () => { closePlayer(); route(); });
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'sort') { store.set('libSort', e.target.value); libRedraw(); }
+});
+
+window.addEventListener('hashchange', (e) => {
+  try { scrolls[viewKey(new URL(e.oldURL).hash)] = window.scrollY; } catch (err) { /* no old address */ }
+  closePlayer();
+  route();
+});
 window.addEventListener('pagehide', () => { if (playing) report('stopped'); });
 
 async function start() {
